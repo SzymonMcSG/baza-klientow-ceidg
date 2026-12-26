@@ -1,0 +1,36 @@
+LICENCJA ZASTRZEŻONA / PROPRIETARY LICENSE
+
+Baza klientów B2B (CEIDG)
+Copyright (c) 2026 Szymon Gorczyca. Wszelkie prawa zastrzeżone. All rights reserved.
+
+1. To nie jest oprogramowanie open source. Kod jest publicznie widoczny
+   wyłącznie po to, żeby można było się z nim zapoznać.
+
+2. Bez płatnej, pisemnej licencji od autora wolno tylko czytać ten kod
+   w serwisie GitHub oraz korzystać z tych funkcji serwisu, na które pozwala
+   regulamin GitHub.
+
+3. Bez takiej licencji nie wolno w szczególności: uruchamiać i używać programu
+   (także na próbę, prywatnie lub wewnątrz firmy), kopiować go poza serwis
+   GitHub, zmieniać, rozpowszechniać, sprzedawać, udostępniać jako usługi ani
+   włączać całości lub części kodu do innych programów.
+
+4. Licencję można kupić u autora: gorczyca.szymon@outlook.com. Jej zakres
+   i cenę określa osobna umowa.
+
+5. Program jest udostępniany bez żadnej gwarancji. Autor nie odpowiada za
+   szkody wynikłe z jego użycia, w zakresie, w jakim pozwala na to prawo.
+
+6. Biblioteki wymienione w requirements.txt mają własne licencje. Dane z CEIDG
+   nie są częścią tego repozytorium ani tej licencji.
+
+W razie rozbieżności rozstrzyga wersja polska.
+
+------------------------------------------------------------------------------
+
+English summary: this is not open source software. The code is published for
+reading only. Without a paid written license from the author you may not run,
+use, copy, modify, distribute, sell, host or reuse it, in whole or in part,
+beyond what the GitHub Terms of Service allow. To buy a license, write to
+gorczyca.szymon@outlook.com. The software comes with no warranty. The Polish
+text prevails.

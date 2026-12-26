@@ -1,0 +1,4 @@
+#!/bin/sh
+# Zarządzanie kontami programu (uruchamiać przez sudo). Pomoc: baza-klientow-konta --help
+exec sudo -u baza-klientow env BAZA_KLIENTOW_DANE=/opt/baza-klientow/dane BAZA_KLIENTOW_KLUCZE=plik \
+    /opt/baza-klientow/.venv/bin/python /opt/baza-klientow/konta.py "$@"

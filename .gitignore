@@ -1,0 +1,16 @@
+# Dane firm, konta i klucze API nigdy nie trafiają do repozytorium
+dane/
+*.db
+*.db-*
+klucze.json
+*.env
+*.htpasswd
+*.xlsx
+*.csv
+*.log
+.streamlit/secrets.toml
+
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
