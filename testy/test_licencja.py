@@ -84,7 +84,8 @@ class Strony(unittest.TestCase):
         return AppTest.from_file(str(Path(licencja.__file__).with_name("app.py")), default_timeout=30).run()
 
     def test_wstega_na_kazdej_stronie(self):
-        with mock.patch.object(licencja, "PLIK", Path("nie-ma-takiego-pliku")), mock.patch("streamlit.html") as html:
+        with mock.patch.object(licencja, "PLIK", Path("nie-ma-takiego-pliku")), mock.patch("streamlit.html") as html, \
+                mock.patch.object(rdzen, "KLUCZE_W_PLIKU", True):  # bez sejfu systemowego, którego serwer testów nie ma
             app = self.aplikacja()
             strony = app.sidebar.radio[0].options
             self.assertGreaterEqual(len(strony), 4)
