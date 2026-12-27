@@ -4,3 +4,4 @@ openpyxl>=3.1
 requests>=2.32
 keyring>=25
 truststore>=0.10
+cryptography>=44

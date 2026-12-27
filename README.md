@@ -4,7 +4,11 @@ Aplikacja webowa, która buduje listy potencjalnych klientów z publicznego reje
 
 > **Program jest płatny.** Kod można tu przeczytać, ale używanie, kopiowanie i zmienianie wymaga kupionej licencji. Napisz: [gorczyca.szymon@outlook.com](mailto:gorczyca.szymon@outlook.com). Szczegóły są w pliku [LICENSE](LICENSE).
 
-*In English: a Streamlit app that builds B2B lead lists from CEIDG, the Polish register of sole traders. It works around the API limits, resumes interrupted jobs and scores how well each company fits the chosen industry. Source available for reading only; any use requires a paid license.*
+<img src="grafika/wstega.webp" alt="Wstęga autora: © Szymon Gorczyca, GitHub Project" width="260" align="right">
+
+**Bez licencji** wstęga autora zajmuje pół ekranu na każdej stronie programu. Znika dopiero po dodaniu pliku licencji. Nie wolno jej usuwać ani zasłaniać.
+
+*In English: a Streamlit app that builds B2B lead lists from CEIDG, the Polish register of sole traders. It works around the API limits, resumes interrupted jobs and scores how well each company fits the chosen industry. Source available for reading only; any use requires a paid license. Unlicensed copies show the author's ribbon across half of the screen.*
 
 ![Zakładka „Baza firm” z filtrami, licznikami i tabelą](docs/baza-firm.png)
 
@@ -51,6 +55,8 @@ python -m venv .venv
 .venv/bin/pip install -r requirements.txt
 .venv/bin/python -m streamlit run app.py
 ```
+
+Otrzymany plik `licencja.txt` zapisz w katalogu `dane/` i uruchom program ponownie. Podpis licencji sprawdza [`licencja.py`](licencja.py), bez łączenia się z internetem.
 
 Token wklejasz w zakładce **Klucze API**. Pliki dla serwera (systemd, nginx, ustawienia) są w katalogu [`wdrozenie/`](wdrozenie/). Konta zakłada się poleceniem `konta.py dodaj LOGIN`.
 

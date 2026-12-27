@@ -15,5 +15,5 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt
       - run: python -m unittest discover -s testy -v
-      - run: python -m py_compile app.py konta.py
+      - run: python -m py_compile app.py konta.py licencja.py
       - run: sh -n wdrozenie/baza-klientow-konta

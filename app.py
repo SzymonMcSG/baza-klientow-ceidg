@@ -20,11 +20,13 @@ except ImportError:
 import pandas as pd
 import streamlit as st
 
+import licencja
 import rdzen
 from rdzen import POLA, BladKlucza
 from zrodla import BLEDY, ZRODLA
 
 st.set_page_config(page_title="Baza klientów B2B", page_icon="🗂️", layout="wide")
+licencja.pokaz(st)  # wstęga autora, także na stronie logowania
 
 # Na serwerze program jest chroniony hasłem (zmienna BAZA_KLIENTOW_HASLO); lokalnie hasło nie jest ustawione.
 HASLO = os.environ.get("BAZA_KLIENTOW_HASLO")

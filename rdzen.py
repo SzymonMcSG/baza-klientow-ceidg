@@ -17,6 +17,8 @@ from typing import Any, Callable, Iterator
 import keyring
 import keyring.errors
 
+import licencja
+
 KATALOG = Path(__file__).resolve().parent
 DANE = Path(os.environ.get("BAZA_KLIENTOW_DANE", KATALOG / "dane"))
 DANE.mkdir(parents=True, exist_ok=True)
@@ -467,6 +469,7 @@ CREATE TABLE IF NOT EXISTS zadania_rekordy (
 
 
 def polacz() -> sqlite3.Connection:
+    licencja.sprawdz()  # bez licencji i bez oryginalnej wstęgi program nie działa
     db = sqlite3.connect(PLIK_BAZY, timeout=30, check_same_thread=False)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA journal_mode=WAL")

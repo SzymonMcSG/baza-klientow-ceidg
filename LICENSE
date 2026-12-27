@@ -15,13 +15,18 @@ Copyright (c) 2026 Szymon Gorczyca. Wszelkie prawa zastrzeżone. All rights rese
    GitHub, zmieniać, rozpowszechniać, sprzedawać, udostępniać jako usługi ani
    włączać całości lub części kodu do innych programów.
 
-4. Licencję można kupić u autora: gorczyca.szymon@outlook.com. Jej zakres
+4. Program bez licencji pokazuje na każdej stronie wstęgę z nazwiskiem autora.
+   Bez płatnej, pisemnej licencji nie wolno jej usuwać, zasłaniać, zmniejszać
+   ani zmieniać, nie wolno też obchodzić sprawdzania licencji w kodzie.
+   Możliwość włączenia programu nie jest zgodą na jego używanie.
+
+5. Licencję można kupić u autora: gorczyca.szymon@outlook.com. Jej zakres
    i cenę określa osobna umowa.
 
-5. Program jest udostępniany bez żadnej gwarancji. Autor nie odpowiada za
+6. Program jest udostępniany bez żadnej gwarancji. Autor nie odpowiada za
    szkody wynikłe z jego użycia, w zakresie, w jakim pozwala na to prawo.
 
-6. Biblioteki wymienione w requirements.txt mają własne licencje. Dane z CEIDG
+7. Biblioteki wymienione w requirements.txt mają własne licencje. Dane z CEIDG
    nie są częścią tego repozytorium ani tej licencji.
 
 W razie rozbieżności rozstrzyga wersja polska.
@@ -31,6 +36,8 @@ W razie rozbieżności rozstrzyga wersja polska.
 English summary: this is not open source software. The code is published for
 reading only. Without a paid written license from the author you may not run,
 use, copy, modify, distribute, sell, host or reuse it, in whole or in part,
-beyond what the GitHub Terms of Service allow. To buy a license, write to
+beyond what the GitHub Terms of Service allow. Unlicensed copies show the
+author's ribbon on every page; you may not remove, hide or alter it, or bypass
+the license check. To buy a license, write to
 gorczyca.szymon@outlook.com. The software comes with no warranty. The Polish
 text prevails.
