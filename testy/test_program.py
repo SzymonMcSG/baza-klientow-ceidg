@@ -1,5 +1,6 @@
 """Ocena dopasowania, konta, klucze API, listy i import plików. Wszystkie dane są zmyślone."""
 import os
+import sqlite3
 import stat
 import sys
 import tempfile
@@ -60,13 +61,13 @@ class ZBaza(unittest.TestCase):
 
 class Konta(ZBaza):
     def test_haslo_startowe_i_logowanie(self):
-        haslo = rdzen.dodaj_konto(self.db, "ala")
+        haslo = rdzen.dodaj_konto(self.db, "ala", firma="Firma A")
         self.assertNotIn(haslo, rdzen.konto(self.db, "ala")["haslo"])
         konto, blad = rdzen.zaloguj(self.db, "ALA", haslo)
         self.assertEqual((konto["login"], konto["musi_zmienic"], blad), ("ala", 1, ""))
 
     def test_blokada_po_pieciu_bledach(self):
-        haslo = rdzen.dodaj_konto(self.db, "ala")
+        haslo = rdzen.dodaj_konto(self.db, "ala", firma="Firma A")
         for _ in range(rdzen.MAKS_PROB):
             self.assertIsNone(rdzen.zaloguj(self.db, "ala", "zle-haslo")[0])
         konto, blad = rdzen.zaloguj(self.db, "ala", haslo)
@@ -74,11 +75,11 @@ class Konta(ZBaza):
         self.assertIn("Za dużo nieudanych prób", blad)
 
     def test_komunikat_nie_zdradza_czy_login_istnieje(self):
-        rdzen.dodaj_konto(self.db, "ala")
+        rdzen.dodaj_konto(self.db, "ala", firma="Firma A")
         self.assertEqual(rdzen.zaloguj(self.db, "ala", "zle")[1], rdzen.zaloguj(self.db, "nikt", "zle")[1])
 
     def test_link_resetu_dziala_raz_i_wygasa(self):
-        rdzen.dodaj_konto(self.db, "ala")
+        rdzen.dodaj_konto(self.db, "ala", firma="Firma A")
         rdzen.ustaw_email(self.db, "ala", "ala@example.com")
         listy = []
         with mock.patch.multiple(rdzen, KONTA_WYMAGANE=True, SMTP="127.0.0.1:25", ADRES_PROGRAMU="https://example.com/",
@@ -125,7 +126,7 @@ class Listy(ZBaza):
         a = self.lista("a", ["1", "2"])
         self.lista("b", ["2", "3"])
         self.assertEqual(self.ile(), 3)
-        rdzen.usun_zadanie(self.db, a)
+        rdzen.usun_zadanie(self.db, a, "")
         self.assertEqual(self.ile(), 2)
 
     def zadanie_z_pliku(self, **parametry):
@@ -143,6 +144,148 @@ class Listy(ZBaza):
     def test_malo_miejsca_wstrzymuje(self):
         with mock.patch.object(rdzen, "MIN_WOLNE_MB", 10 ** 12):
             self.assertEqual(self.zadanie_z_pliku()["status"], "wstrzymane")
+
+
+class RozdzielenieFirm(ZBaza):
+    """Ala i Adam są z Firmy A, Bartek z Firmy B."""
+
+    def setUp(self):
+        super().setUp()
+        for login, firma in (("ala", "Firma A"), ("adam", "firma  a"), ("bartek", "Firma B")):
+            rdzen.dodaj_konto(self.db, login, firma=firma)
+
+    def lista(self, wlasciciel, ids, uwagi=""):
+        z = rdzen.nowe_zadanie(self.db, f"lista {wlasciciel}", "plik", {}, 0, wlasciciel=wlasciciel)
+        for i in ids:
+            rdzen.zapisz_rekord(self.db, {"zrodlo": "plik", "id_zrodla": i, "nazwa": f"{i}{uwagi}"}, z)
+        self.db.commit()
+        return z
+
+    def rekordy(self, firma):
+        return {r["nazwa"] for r in self.db.execute("SELECT nazwa FROM rekordy WHERE firma = ?", (firma,))}
+
+    def test_firma_obowiazkowa_i_bez_wielkosci_liter(self):
+        self.assertEqual(rdzen.konto(self.db, "adam")["firma"], "Firma A")
+        self.assertEqual(rdzen.firmy(self.db), {"Firma A": (2, 0), "Firma B": (1, 0)})
+        with self.assertRaises(ValueError):
+            rdzen.dodaj_konto(self.db, "ola", firma="  ")
+        with self.assertRaises(TypeError):  # stare wywołanie bez firmy ma się nie udać, a nie trafić do wspólnej
+            rdzen.dodaj_konto(self.db, "ola", "user")
+        self.assertEqual(rdzen.osobna_firma(self.db, "ola"), "ola")
+        self.assertEqual(rdzen.osobna_firma(self.db, "firma b"), "firma b (2)")
+        self.db.execute("UPDATE konta SET firma = '' WHERE login = 'ala'")
+        with self.assertRaises(ValueError):
+            rdzen.nowe_zadanie(self.db, "x", "plik", {}, 0, wlasciciel="ala")
+
+    def test_ta_sama_firma_z_rejestru_ma_osobny_rekord(self):
+        self.lista("ala", ["1", "2"], " u A")
+        self.lista("bartek", ["2", "3"], " u B")
+        self.assertEqual(self.rekordy("Firma A"), {"1 u A", "2 u A"})
+        self.assertEqual(self.rekordy("Firma B"), {"2 u B", "3 u B"})
+
+    def test_cudzej_listy_nie_mozna_usunac_wstrzymac_ani_wznowic(self):
+        z = self.lista("ala", ["1"])
+        with mock.patch.object(rdzen, "uruchom") as uruchom:
+            for proba in (lambda: rdzen.usun_zadanie(self.db, z, "Firma B"),
+                          lambda: rdzen.wstrzymaj(self.db, z, "Firma B"),
+                          lambda: rdzen.wznow(self.db, z, "Firma B", "bartek")):
+                with self.assertRaises(rdzen.BrakListy):
+                    proba()
+            uruchom.assert_not_called()
+        self.assertEqual(self.db.execute("SELECT wlasciciel FROM zadania").fetchone()[0], "ala")
+        rdzen.usun_zadanie(self.db, z, "Firma A")
+        self.assertEqual(self.rekordy("Firma A"), set())
+
+    def test_wznowienie_uzywa_klucza_osoby_wznawiajacej(self):
+        z = self.lista("ala", ["1"])
+        with mock.patch.object(rdzen, "uruchom") as uruchom:
+            rdzen.wznow(self.db, z, "Firma A", "adam")
+        uruchom.assert_called_once_with(z)
+        self.assertEqual(self.db.execute("SELECT wlasciciel FROM zadania").fetchone()[0], "adam")
+
+    def test_pliki_importu_sa_osobno(self):
+        a, b = rdzen.katalog_importow("Firma A"), rdzen.katalog_importow("Firma B")
+        self.assertNotEqual(a, b)
+        self.assertTrue(a.is_dir() and b.is_dir())
+
+    def test_zmiana_firmy_z_listami_i_bez(self):
+        self.lista("ala", ["1", "2"])
+        self.lista("adam", ["2"])
+        rdzen.ustaw_firme(self.db, "adam", "Firma C")
+        self.assertEqual(rdzen.firmy(self.db)["Firma C"], (1, 0))
+        rdzen.ustaw_firme(self.db, "ala", "firma c", z_listami=True)
+        self.assertEqual(self.rekordy("Firma C"), {"1", "2"})
+        self.assertEqual(self.rekordy("Firma A"), {"2"})  # na liście, która została
+
+    def test_usuniecie_list_firmy_nie_rusza_innych(self):
+        self.lista("ala", ["1"])
+        self.lista("bartek", ["1"])
+        (rdzen.katalog_importow("Firma A") / "targi.csv").write_text("x")
+        self.assertEqual(rdzen.usun_listy_firmy(self.db, "Firma A"), 1)
+        self.assertEqual((self.rekordy("Firma A"), self.rekordy("Firma B")), (set(), {"1"}))
+        self.assertEqual(list(rdzen.katalog_importow("Firma A").iterdir()), [])
+
+    def test_usunieta_lista_konczy_pobieranie_i_nie_oddaje_numeru(self):
+        zrodlo = mock.Mock(klucze=[], policz=lambda p, k: 3)
+        z = rdzen.nowe_zadanie(self.db, "usuwana", "udawane", {}, 0, wlasciciel="ala")
+
+        def pobierz(p, klucze, stan, informuj):
+            yield {"zrodlo": "udawane", "id_zrodla": "1", "nazwa": "pierwsza"}
+            rdzen.usun_zadanie(self.db, z, "Firma A")
+            self.nowa = rdzen.nowe_zadanie(self.db, "cudza", "udawane", {}, 0, wlasciciel="bartek")
+            yield {"zrodlo": "udawane", "id_zrodla": "2", "nazwa": "spóźniona"}
+
+        zrodlo.pobierz = pobierz
+        with mock.patch.dict(ZRODLA, {"udawane": zrodlo}):
+            rdzen.uruchom(z)
+            rdzen._watki[z].join(20)
+        self.assertGreater(self.nowa, z)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM rekordy").fetchone()[0], 0)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM zadania_rekordy").fetchone()[0], 0)
+        self.assertFalse((rdzen.DANE / "bledy.log").exists())
+
+
+class StaraBaza(ZBaza):
+    """Baza sprzed rozdzielenia firm: wspólny rekord na listach dwóch kont."""
+
+    def test_przejscie_na_firmy(self):
+        rdzen.PLIK_BAZY = Path(self.katalog.name) / "stara.db"  # setUp przywróci poprzednią wartość
+        s = sqlite3.connect(rdzen.PLIK_BAZY)
+        s.executescript(f"""
+            CREATE TABLE rekordy (id INTEGER PRIMARY KEY, zrodlo TEXT NOT NULL, id_zrodla TEXT NOT NULL,
+                {", ".join(rdzen._KOLUMNY_REKORDU)}, dodatkowe TEXT, UNIQUE (zrodlo, id_zrodla));
+            CREATE TABLE zadania (id INTEGER PRIMARY KEY, nazwa TEXT NOT NULL, zrodlo TEXT NOT NULL,
+                parametry TEXT NOT NULL, limit_rek INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'oczekuje', pobrano INTEGER NOT NULL DEFAULT 0, szacunek INTEGER, stan TEXT, komunikat TEXT, utworzono TEXT,
+                zakonczono TEXT, pominieto INTEGER NOT NULL DEFAULT 0, wlasciciel TEXT);
+            CREATE TABLE konta (login TEXT PRIMARY KEY COLLATE NOCASE, haslo TEXT NOT NULL,
+                rola TEXT NOT NULL DEFAULT 'user', musi_zmienic INTEGER NOT NULL DEFAULT 1,
+                zablokowane INTEGER NOT NULL DEFAULT 0, nieudane INTEGER NOT NULL DEFAULT 0, blokada_do REAL,
+                utworzono TEXT, ostatnie_logowanie TEXT, email TEXT);
+            CREATE TABLE zadania_rekordy (zadanie_id INTEGER NOT NULL, rekord_id INTEGER NOT NULL,
+                PRIMARY KEY (zadanie_id, rekord_id));
+            INSERT INTO konta (login, haslo) VALUES ('ala', 'x'), ('bartek', 'x');
+            INSERT INTO zadania (id, nazwa, zrodlo, parametry, wlasciciel)
+                VALUES (1, 'a', 'plik', '{{}}', 'ala'), (2, 'b', 'plik', '{{}}', 'bartek'),
+                       (7, 'c', 'plik', '{{}}', NULL);
+            INSERT INTO rekordy (id, zrodlo, id_zrodla, nazwa)
+                VALUES (1, 'plik', '1', 'A'), (2, 'plik', '2', 'AB'), (3, 'plik', '3', 'C');
+            INSERT INTO zadania_rekordy VALUES (1, 1), (1, 2), (2, 2), (7, 3);""")
+        s.close()
+        for _ in range(2):  # drugie otwarcie niczego już nie zmienia
+            db = rdzen.polacz()
+            wynik = [tuple(r) for r in db.execute(
+                "SELECT z.id, z.firma, r.firma, r.nazwa FROM zadania z JOIN zadania_rekordy zr ON zr.zadanie_id = z.id "
+                "JOIN rekordy r ON r.id = zr.rekord_id ORDER BY z.id, r.nazwa")]
+            self.assertEqual(wynik, [(1, "ala", "ala", "A"), (1, "ala", "ala", "AB"), (2, "bartek", "bartek", "AB"),
+                                     (7, "", "", "C")])
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM rekordy").fetchone()[0], 4)
+            tabele = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE name LIKE '%_stare'")}
+            self.assertEqual(tabele, set())
+            db.close()
+        db = rdzen.polacz()
+        self.assertEqual(rdzen.nowe_zadanie(db, "nowa", "plik", {}, 0, wlasciciel="ala"), 8)
+        db.close()
 
 
 class ImportPliku(unittest.TestCase):

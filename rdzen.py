@@ -242,15 +242,41 @@ def konto(db, login: str):
     return db.execute("SELECT * FROM konta WHERE login = ?", (login,)).fetchone()
 
 
-def dodaj_konto(db, login: str, rola: str = "user") -> str:
-    """Zakłada konto z losowym hasłem startowym (do zmiany przy pierwszym logowaniu) i je zwraca."""
+def firmy(db) -> dict[str, tuple[int, int]]:
+    """Nazwa firmy -> (liczba kont, liczba list). Pusta nazwa to listy sprzed założenia kont."""
+    return {f: (kont, list_) for f, kont, list_ in db.execute(
+        "SELECT firma, SUM(konto), SUM(1 - konto) FROM (SELECT firma, 1 AS konto FROM konta UNION ALL "
+        "SELECT firma, 0 FROM zadania) GROUP BY firma ORDER BY firma")}
+
+
+def nazwa_firmy(db, tekst: str) -> str:
+    """Porządkuje nazwę. Gdy taka firma już jest (bez względu na wielkość liter), zwraca zapis z bazy."""
+    nazwa = " ".join(tekst.split())
+    if not nazwa:
+        raise ValueError("Podaj nazwę firmy.")
+    return next((f for f in firmy(db) if f.casefold() == nazwa.casefold()), nazwa)
+
+
+def osobna_firma(db, login: str) -> str:
+    """Wolna nazwa firmy dla konta, które nie ma z nikim dzielić list."""
+    zajete = {f.casefold() for f in firmy(db)}
+    nazwa, nr = login, 2
+    while nazwa.casefold() in zajete:
+        nazwa, nr = f"{login} ({nr})", nr + 1
+    return nazwa
+
+
+def dodaj_konto(db, login: str, rola: str = "user", *, firma: str) -> str:
+    """Zakłada konto z losowym hasłem startowym (do zmiany przy pierwszym logowaniu) i je zwraca.
+    Konta z tą samą firmą widzą te same listy, więc firma jest obowiązkowa."""
     if rola not in ROLE:
         raise ValueError(f"Nieznana rola: {rola}")
     if konto(db, login):
         raise ValueError(f"Konto {login} już istnieje.")
+    firma = nazwa_firmy(db, firma)
     haslo = losowe_haslo()
-    db.execute("INSERT INTO konta (login, haslo, rola, utworzono) VALUES (?, ?, ?, ?)",
-               (login, skrot_hasla(haslo), rola, datetime.now().isoformat(timespec="seconds")))
+    db.execute("INSERT INTO konta (login, haslo, rola, utworzono, firma) VALUES (?, ?, ?, ?, ?)",
+               (login, skrot_hasla(haslo), rola, datetime.now().isoformat(timespec="seconds"), firma))
     db.commit()
     return haslo
 
@@ -259,6 +285,17 @@ def ustaw_haslo(db, login: str, haslo: str, musi_zmienic: bool) -> None:
     db.execute("UPDATE konta SET haslo = ?, musi_zmienic = ?, nieudane = 0, blokada_do = NULL WHERE login = ?",
                (skrot_hasla(haslo), int(musi_zmienic), login))
     db.commit()
+
+
+def ustaw_firme(db, login: str, firma: str, z_listami: bool = False) -> str:
+    """Przenosi konto do firmy (na życzenie razem z listami, które uruchomiło). Zwraca zapisaną nazwę."""
+    firma = nazwa_firmy(db, firma)
+    if z_listami:
+        for z in db.execute("SELECT id FROM zadania WHERE wlasciciel = ? COLLATE NOCASE", (login,)).fetchall():
+            _przenies_liste(db, z["id"], firma)
+    db.execute("UPDATE konta SET firma = ? WHERE login = ?", (firma, login))
+    db.commit()
+    return firma
 
 
 def usun_konto(db, login: str) -> None:
@@ -416,18 +453,22 @@ def ustaw_haslo_z_tokenu(db, token: str, haslo: str) -> str | None:
 
 # ---------------------------------------------------------------- baza danych
 
+# Firma oddziela klientów: listy i rekordy jednej firmy nie są widoczne dla innych. W wersji lokalnej,
+# bez kont, firma jest pusta. Numery list nie wracają do użycia (AUTOINCREMENT), więc pobieranie usuniętej
+# listy nie dopisze rekordów do nowej.
 _KOLUMNY_REKORDU = [p for p in POLA if p != "zrodlo"]
-SCHEMAT = f"""
-CREATE TABLE IF NOT EXISTS rekordy (
+TABELA_REKORDY = f"""CREATE TABLE IF NOT EXISTS rekordy (
     id INTEGER PRIMARY KEY,
+    firma TEXT NOT NULL DEFAULT '',
     zrodlo TEXT NOT NULL,
     id_zrodla TEXT NOT NULL,
     {", ".join(_KOLUMNY_REKORDU)},
     dodatkowe TEXT,
-    UNIQUE (zrodlo, id_zrodla)
-);
-CREATE TABLE IF NOT EXISTS zadania (
-    id INTEGER PRIMARY KEY,
+    UNIQUE (zrodlo, id_zrodla, firma)
+)"""
+TABELA_ZADANIA = """CREATE TABLE IF NOT EXISTS zadania (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    firma TEXT NOT NULL DEFAULT '',
     nazwa TEXT NOT NULL,
     zrodlo TEXT NOT NULL,
     parametry TEXT NOT NULL,
@@ -441,7 +482,10 @@ CREATE TABLE IF NOT EXISTS zadania (
     utworzono TEXT,
     zakonczono TEXT,
     wlasciciel TEXT                            -- konto, które uruchomiło (jego klucze API)
-);
+)"""
+SCHEMAT = f"""
+{TABELA_REKORDY};
+{TABELA_ZADANIA};
 CREATE TABLE IF NOT EXISTS konta (
     login TEXT PRIMARY KEY COLLATE NOCASE,
     haslo TEXT NOT NULL,
@@ -451,7 +495,9 @@ CREATE TABLE IF NOT EXISTS konta (
     nieudane INTEGER NOT NULL DEFAULT 0,
     blokada_do REAL,
     utworzono TEXT,
-    ostatnie_logowanie TEXT
+    ostatnie_logowanie TEXT,
+    email TEXT,
+    firma TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS resety_hasel (
     skrot TEXT PRIMARY KEY,                    -- SHA-256 tokenu z linku (sam token jest tylko w e-mailu)
@@ -468,20 +514,55 @@ CREATE TABLE IF NOT EXISTS zadania_rekordy (
 """
 
 
+def _kolumny(db, tabela: str) -> list[str]:
+    return [k["name"] for k in db.execute(f"PRAGMA table_info({tabela})")]
+
+
+def _przebuduj(db, tabela: str, schemat: str) -> None:
+    """Zakłada tabelę od nowa według schematu i przepisuje do niej dane (SQLite nie zmienia UNIQUE w miejscu)."""
+    stare = _kolumny(db, tabela)
+    db.execute(f"ALTER TABLE {tabela} RENAME TO {tabela}_stare")
+    db.execute(schemat)
+    kolumny = ", ".join(k for k in _kolumny(db, tabela) if k in stare)
+    db.execute(f"INSERT INTO {tabela} ({kolumny}) SELECT {kolumny} FROM {tabela}_stare")
+    db.execute(f"DROP TABLE {tabela}_stare")
+
+
+def _dodaj_firmy(db) -> None:
+    """Baza ze starszej wersji: każde konto dostaje osobną firmę o nazwie loginu, a listy trafiają do firmy
+    konta, które je uruchomiło. Konta jednej firmy łączy potem administrator (konta.py firma)."""
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        if "firma" not in _kolumny(db, "konta"):  # inne połączenie mogło zdążyć pierwsze
+            _przebuduj(db, "rekordy", TABELA_REKORDY)
+            _przebuduj(db, "zadania", TABELA_ZADANIA)
+            db.execute("ALTER TABLE konta ADD COLUMN firma TEXT NOT NULL DEFAULT ''")
+            db.execute("UPDATE konta SET firma = login")
+            for z in db.execute("SELECT z.id, k.firma FROM zadania z "
+                                "JOIN konta k ON k.login = z.wlasciciel").fetchall():
+                _przenies_liste(db, z["id"], z["firma"])
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+
+
 def polacz() -> sqlite3.Connection:
     licencja.sprawdz()  # bez licencji i bez oryginalnej wstęgi program nie działa
     db = sqlite3.connect(PLIK_BAZY, timeout=30, check_same_thread=False)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA journal_mode=WAL")
     db.executescript(SCHEMAT)
-    kolumny = {k["name"] for k in db.execute("PRAGMA table_info(zadania)")}  # baza ze starszej wersji
+    kolumny = _kolumny(db, "zadania")  # baza ze starszej wersji
     for kolumna, typ in (("pominieto", "INTEGER NOT NULL DEFAULT 0"), ("wlasciciel", "TEXT")):
         if kolumna not in kolumny:
             db.execute(f"ALTER TABLE zadania ADD COLUMN {kolumna} {typ}")
             db.commit()
-    if "email" not in {k["name"] for k in db.execute("PRAGMA table_info(konta)")}:
+    if "email" not in _kolumny(db, "konta"):
         db.execute("ALTER TABLE konta ADD COLUMN email TEXT")
         db.commit()
+    if "firma" not in _kolumny(db, "konta"):
+        _dodaj_firmy(db)
     return db
 
 
@@ -495,39 +576,99 @@ def ma_kontakt(rek: dict, wymagane: list[str]) -> bool:
     return not wymagane or any(str(rek.get(p) or "").strip() for p in wymagane)
 
 
+class ListaUsunieta(Exception):
+    """Listę usunięto w trakcie pobierania."""
+
+
+class BrakListy(ValueError):
+    """Listy nie ma albo należy do innej firmy (z zewnątrz nie widać, które z dwojga)."""
+
+
 def zapisz_rekord(db: sqlite3.Connection, rek: dict, zadanie_id: int) -> bool:
-    """Dodaje albo aktualizuje rekord i przypisuje go do zadania. True = nowy w tym zadaniu."""
+    """Dodaje albo aktualizuje rekord w firmie zadania i przypisuje go do zadania. True = nowy w tym zadaniu."""
     rek = dict(rek)
     rek.setdefault("data_pobrania", date.today().isoformat())
     kolumny = ["zrodlo", "id_zrodla"] + [k for k in _KOLUMNY_REKORDU if k in rek] + ["dodatkowe"]
     wartosci = [rek[k] for k in kolumny[:-1]] + [json.dumps(rek.get("dodatkowe") or {}, ensure_ascii=False)]
     aktualizacja = ", ".join(f"{k} = excluded.{k}" for k in kolumny[2:])
-    rekord_id = db.execute(
-        f"INSERT INTO rekordy ({', '.join(kolumny)}) VALUES ({', '.join('?' * len(kolumny))}) "
-        f"ON CONFLICT (zrodlo, id_zrodla) DO UPDATE SET {aktualizacja} RETURNING id",
-        wartosci,
-    ).fetchone()[0]
-    kursor = db.execute("INSERT OR IGNORE INTO zadania_rekordy VALUES (?, ?)", (zadanie_id, rekord_id))
+    wiersz = db.execute(
+        f"INSERT INTO rekordy (firma, {', '.join(kolumny)}) "
+        f"SELECT firma, {', '.join('?' * len(kolumny))} FROM zadania WHERE id = ? "
+        f"ON CONFLICT (zrodlo, id_zrodla, firma) DO UPDATE SET {aktualizacja} RETURNING id",
+        (*wartosci, zadanie_id),
+    ).fetchone()
+    if not wiersz:
+        raise ListaUsunieta
+    kursor = db.execute("INSERT OR IGNORE INTO zadania_rekordy VALUES (?, ?)", (zadanie_id, wiersz[0]))
     return kursor.rowcount == 1
 
 
 def nowe_zadanie(db, nazwa: str, zrodlo_id: str, parametry: dict, limit: int, wlasciciel: str | None = None) -> int:
+    """Zakłada listę w firmie konta, które ją uruchamia (bez kont - w firmie pustej)."""
+    firma = ""
+    if wlasciciel:
+        k = konto(db, wlasciciel)
+        if not k or not k["firma"]:
+            raise ValueError(f"Konto {wlasciciel} nie ma przypisanej firmy.")
+        firma = k["firma"]
     kursor = db.execute(
-        "INSERT INTO zadania (nazwa, zrodlo, parametry, limit_rek, utworzono, wlasciciel) VALUES (?, ?, ?, ?, ?, ?)",
-        (nazwa, zrodlo_id, json.dumps(parametry, ensure_ascii=False), limit,
+        "INSERT INTO zadania (firma, nazwa, zrodlo, parametry, limit_rek, utworzono, wlasciciel) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (firma, nazwa, zrodlo_id, json.dumps(parametry, ensure_ascii=False), limit,
          datetime.now().isoformat(timespec="seconds"), wlasciciel),
     )
     db.commit()
     return kursor.lastrowid
 
 
-def usun_zadanie(db, zadanie_id: int) -> None:
-    """Usuwa zadanie i rekordy, które nie należą do żadnego innego zadania."""
+def katalog_importow(firma: str) -> Path:
+    """Osobny katalog na pliki każdej firmy - plik o tej samej nazwie nie podmieni cudzego."""
+    katalog = DANE / "importy"
+    if firma:
+        katalog /= hashlib.sha256(firma.encode()).hexdigest()[:16]
+    katalog.mkdir(parents=True, exist_ok=True)
+    return katalog
+
+
+def _sprawdz_liste(db, zadanie_id: int, firma: str) -> None:
+    if not db.execute("SELECT 1 FROM zadania WHERE id = ? AND firma = ?", (zadanie_id, firma)).fetchone():
+        raise BrakListy("Tej listy już nie ma.")
+
+
+def _usun_osierocone_rekordy(db) -> None:
+    db.execute("DELETE FROM rekordy WHERE id NOT IN (SELECT rekord_id FROM zadania_rekordy)")
+
+
+def _przenies_liste(db, zadanie_id: int, firma: str) -> None:
+    """Przypisuje listę do innej firmy. Rekordy są kopiowane, bo mogą należeć też do list, które zostają."""
+    kolumny = ", ".join(k for k in _kolumny(db, "rekordy") if k not in ("id", "firma"))
+    db.execute(f"INSERT OR IGNORE INTO rekordy (firma, {kolumny}) SELECT ?, {kolumny} FROM rekordy "
+               "WHERE id IN (SELECT rekord_id FROM zadania_rekordy WHERE zadanie_id = ?)", (firma, zadanie_id))
+    db.execute("UPDATE zadania_rekordy SET rekord_id = (SELECT nowy.id FROM rekordy stary JOIN rekordy nowy "
+               "ON nowy.zrodlo = stary.zrodlo AND nowy.id_zrodla = stary.id_zrodla AND nowy.firma = ? "
+               "WHERE stary.id = zadania_rekordy.rekord_id) WHERE zadanie_id = ?", (firma, zadanie_id))
+    db.execute("UPDATE zadania SET firma = ? WHERE id = ?", (firma, zadanie_id))
+    _usun_osierocone_rekordy(db)
+
+
+def usun_zadanie(db, zadanie_id: int, firma: str) -> None:
+    """Usuwa zadanie firmy i rekordy, które nie należą do żadnego innego jej zadania."""
+    _sprawdz_liste(db, zadanie_id, firma)
     zatrzymaj(zadanie_id)
     db.execute("DELETE FROM zadania_rekordy WHERE zadanie_id = ?", (zadanie_id,))
     db.execute("DELETE FROM zadania WHERE id = ?", (zadanie_id,))
-    db.execute("DELETE FROM rekordy WHERE id NOT IN (SELECT rekord_id FROM zadania_rekordy)")
+    _usun_osierocone_rekordy(db)
     db.commit()
+
+
+def usun_listy_firmy(db, firma: str) -> int:
+    """Usuwa wszystkie listy firmy i jej pliki z importu. Zwraca liczbę usuniętych list."""
+    listy = db.execute("SELECT id FROM zadania WHERE firma = ?", (firma,)).fetchall()
+    for z in listy:
+        usun_zadanie(db, z["id"], firma)
+    if firma:
+        shutil.rmtree(katalog_importow(firma), ignore_errors=True)
+    return len(listy)
 
 
 # ---------------------------------------------------------------- zadania w tle
@@ -555,6 +696,21 @@ def zatrzymaj(zadanie_id: int) -> None:
         _stop[zadanie_id].set()
 
 
+def wstrzymaj(db, zadanie_id: int, firma: str) -> None:
+    _sprawdz_liste(db, zadanie_id, firma)
+    zatrzymaj(zadanie_id)
+
+
+def wznow(db, zadanie_id: int, firma: str, wlasciciel: str | None) -> None:
+    """Wznawia pobieranie kluczami konta, które klika „Wznów”, a nie tego, które zaczęło."""
+    _sprawdz_liste(db, zadanie_id, firma)
+    if trwa(zadanie_id):
+        return
+    db.execute("UPDATE zadania SET wlasciciel = ? WHERE id = ?", (wlasciciel, zadanie_id))
+    db.commit()
+    uruchom(zadanie_id)
+
+
 def napraw_przerwane(db) -> None:
     """Po zamknięciu programu zadania 'trwa' nie mają już wątku - oznacz je do wznowienia."""
     for z in db.execute("SELECT id FROM zadania WHERE status = 'trwa'").fetchall():
@@ -569,10 +725,12 @@ def _pracuj(zadanie_id: int, stop: threading.Event) -> None:
 
     db = polacz()
 
-    def ustaw(**pola):
-        db.execute(f"UPDATE zadania SET {', '.join(f'{k} = ?' for k in pola)} WHERE id = ?",
-                   (*pola.values(), zadanie_id))
+    def ustaw(**pola) -> bool:
+        """Zapisuje stan zadania. False = zadania już nie ma."""
+        kursor = db.execute(f"UPDATE zadania SET {', '.join(f'{k} = ?' for k in pola)} WHERE id = ?",
+                            (*pola.values(), zadanie_id))
         db.commit()
+        return kursor.rowcount == 1
 
     try:
         z = db.execute("SELECT * FROM zadania WHERE id = ?", (zadanie_id,)).fetchone()
@@ -602,7 +760,8 @@ def _pracuj(zadanie_id: int, stop: threading.Event) -> None:
                     pobrano += zapisz_rekord(db, rek, zadanie_id)
                 else:
                     pominieto += 1
-                ustaw(pobrano=pobrano, pominieto=pominieto, stan=json.dumps(stan, ensure_ascii=False))
+                if not ustaw(pobrano=pobrano, pominieto=pominieto, stan=json.dumps(stan, ensure_ascii=False)):
+                    raise ListaUsunieta
                 if limit and pobrano >= limit:
                     break
                 if stop.is_set():
@@ -614,6 +773,8 @@ def _pracuj(zadanie_id: int, stop: threading.Event) -> None:
                         ustaw(status="wstrzymane", komunikat=komunikat_dysku)
                         return
         ustaw(status="gotowe", komunikat="", zakonczono=datetime.now().isoformat(timespec="seconds"))
+    except ListaUsunieta:
+        db.rollback()
     except BladKlucza as e:
         ustaw(status="blad", komunikat=f"Klucz API: {e}")
     except Exception as e:

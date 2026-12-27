@@ -133,6 +133,10 @@ if rdzen.KONTA_WYMAGANE:
         formularz_zmiany_hasla(_db_konta, KONTO, wymagaj_obecnego=False)
         st.stop()
 LOGIN = KONTO["login"] if KONTO else None
+FIRMA = KONTO["firma"] if KONTO else ""  # listy i firmy na nich widać tylko w obrębie firmy konta
+if KONTO and not FIRMA:
+    st.error("To konto nie ma przypisanej firmy. Skontaktuj się z administratorem.")
+    st.stop()
 
 STATUSY_ZADAN = {"oczekuje": "⏳ oczekuje", "trwa": "🔄 trwa", "wstrzymane": "⏸️ wstrzymane",
                  "gotowe": "✅ gotowe", "blad": "❌ błąd"}
@@ -190,8 +194,7 @@ def formularz(zrodlo) -> dict:
                                     disabled=rdzen.malo_miejsca())
             p[par.nazwa] = None
             if plik is not None:
-                katalog = rdzen.DANE / "importy"
-                katalog.mkdir(exist_ok=True)
+                katalog = rdzen.katalog_importow(FIRMA)
                 sciezka = katalog / os.path.basename(plik.name.replace("\\", "/"))  # nazwa z przeglądarki, bez ścieżki
                 sciezka.write_bytes(plik.getvalue())
                 p[par.nazwa] = str(sciezka)
@@ -308,7 +311,12 @@ def strona_pobieranie():
 def lista_zadan():
     st.subheader("Zadania pobierania")
     db_f = rdzen.polacz()
-    zadania = db_f.execute("SELECT * FROM zadania ORDER BY id DESC").fetchall()
+    if KONTO:  # ten fragment odświeża się sam, bez logowania na górze pliku
+        k = rdzen.konto(db_f, LOGIN)
+        if not k or k["zablokowane"] or k["firma"] != FIRMA:
+            db_f.close()
+            st.rerun()
+    zadania = db_f.execute("SELECT * FROM zadania WHERE firma = ? ORDER BY id DESC", (FIRMA,)).fetchall()
     malo = rdzen.malo_miejsca()
     if not zadania:
         st.caption("Brak zadań.")
@@ -334,15 +342,16 @@ def lista_zadan():
                            + ", ".join(rdzen.POLA_KONTAKTU[p] for p in wymagane_z))
             if z["status"] == "trwa":
                 if k3.button("Wstrzymaj", key=f"stop{z['id']}"):
-                    rdzen.zatrzymaj(z["id"])
+                    wywolaj(rdzen.wstrzymaj, db_f, z["id"], FIRMA)
             elif z["status"] in ("wstrzymane", "blad", "oczekuje"):
                 if k3.button("Wznów", key=f"wznow{z['id']}", disabled=malo,
-                             help="Za mało miejsca na dysku serwera" if malo else None):
-                    rdzen.uruchom(z["id"])
+                             help="Za mało miejsca na dysku serwera" if malo else
+                             "Pobieranie użyje Twojego klucza API" if LOGIN else None):
+                    wywolaj(rdzen.wznow, db_f, z["id"], FIRMA, LOGIN)
             with k3.popover("Usuń"):
                 st.write("Usunąć listę i jej rekordy? Rekordy należące też do innych list zostaną.")
                 if st.button("Tak, usuń", key=f"usun{z['id']}"):
-                    rdzen.usun_zadanie(db_f, z["id"])
+                    wywolaj(rdzen.usun_zadanie, db_f, z["id"], FIRMA)
                     st.rerun()
             if z["komunikat"]:
                 (st.error if z["status"] == "blad" else st.caption)(z["komunikat"])
@@ -366,7 +375,7 @@ def do_excela(df: pd.DataFrame) -> bytes:
 
 def strona_baza():
     st.header("Baza firm")
-    zadania = db.execute("SELECT id, nazwa FROM zadania ORDER BY id DESC").fetchall()
+    zadania = db.execute("SELECT id, nazwa FROM zadania WHERE firma = ? ORDER BY id DESC", (FIRMA,)).fetchall()
     if not zadania:
         st.info("Baza jest pusta - pobierz dane w zakładce Pobieranie.")
         return
@@ -378,7 +387,7 @@ def strona_baza():
         return
     df = pd.read_sql(
         f"SELECT DISTINCT r.* FROM rekordy r JOIN zadania_rekordy zr ON zr.rekord_id = r.id "
-        f"WHERE zr.zadanie_id IN ({','.join('?' * len(wybrane))})", db, params=wybrane)
+        f"WHERE r.firma = ? AND zr.zadanie_id IN ({','.join('?' * len(wybrane))})", db, params=[FIRMA, *wybrane])
     # Import z pliku zapisuje liczby jako tekst, CEIDG jako liczby - ujednolicenie dla tabeli i sortowania.
     df["liczba_kodow"] = pd.to_numeric(df["liczba_kodow"], errors="coerce").astype("Int64")
 
@@ -469,7 +478,8 @@ def sekcja_usuwania_list():
     with st.expander("🗑️ Usuń pobrane bazy"):
         listy = db.execute(
             "SELECT z.id, z.nazwa, z.status, z.wlasciciel, COUNT(zr.rekord_id) AS firm FROM zadania z "
-            "LEFT JOIN zadania_rekordy zr ON zr.zadanie_id = z.id GROUP BY z.id ORDER BY z.id DESC").fetchall()
+            "LEFT JOIN zadania_rekordy zr ON zr.zadanie_id = z.id WHERE z.firma = ? "
+            "GROUP BY z.id ORDER BY z.id DESC", (FIRMA,)).fetchall()
         if not listy:
             st.caption("Nie ma pobranych baz.")
             return
@@ -493,7 +503,7 @@ def sekcja_usuwania_list():
         potwierdzam = st.checkbox("Rozumiem – usuń bezpowrotnie", key="usun_listy_ok")
         if st.button("Usuń zaznaczone bazy", type="primary", disabled=not potwierdzam):
             for zid in do_usuniecia:
-                rdzen.usun_zadanie(db, zid)
+                wywolaj(rdzen.usun_zadanie, db, zid, FIRMA)
             st.session_state.pop("usun_listy", None)
             st.session_state.pop("usun_listy_ok", None)
             st.toast(f"Usunięto {len(do_usuniecia)} baz(y) i {n} firm.", icon="🗑️")
@@ -595,7 +605,8 @@ dziesiątkami kodów PKD wpisanych "na zapas"). Ocena opiera się tylko na PKD i
 **Dodawanie nowej bazy danych** - skopiuj `zrodla/_szablon.py` jako nowy plik w katalogu `zrodla/`,
 uzupełnij go i uruchom program ponownie. Formularz i miejsce na klucze API pojawią się same.
 
-**Konta** (na serwerze) - każdy użytkownik ma własne klucze API; listy firm są wspólne.
+**Konta** (na serwerze) - każdy użytkownik ma własne klucze API. Pobrane listy widzą, eksportują i usuwają
+tylko konta z tej samej firmy; inne firmy ich nie widzą.
 Hasło zmienisz w zakładce *Moje konto*; administrator może nadać nowe hasło startowe lub zablokować konto.
 
 **Dane programu**: `{rdzen.PLIK_BAZY}`
@@ -610,7 +621,7 @@ pomagają spełnić obowiązek informacyjny. Przed kampanią warto skonsultować
 
 def strona_moje_konto():
     st.header("Moje konto")
-    st.markdown(f"**Login:** {KONTO['login']}  \n**Rola:** {rdzen.ROLE[KONTO['rola']]}  \n"
+    st.markdown(f"**Login:** {KONTO['login']}  \n**Firma:** {FIRMA}  \n**Rola:** {rdzen.ROLE[KONTO['rola']]}  \n"
                 f"**E-mail:** {KONTO.get('email') or '- (brak - reset hasła mailem nie zadziała)'}  \n"
                 f"**Ostatnie logowanie:** {KONTO['ostatnie_logowanie'] or '-'}")
     if komunikat := st.session_state.pop("komunikat_konta", None):
@@ -635,8 +646,10 @@ def strona_moje_konto():
 
 def strona_konta():
     st.header("Konta")
-    st.caption("Nowe konta zakłada się na serwerze poleceniem `sudo baza-klientow-konta dodaj LOGIN` "
-               "(z opcją `--admin` dla administratora) - w programie nie ma rejestracji.")
+    st.caption("Nowe konta zakłada się na serwerze poleceniem `sudo baza-klientow-konta dodaj LOGIN --firma \"NAZWA\"` "
+               "- w programie nie ma rejestracji. Konta z tą samą firmą widzą te same listy; firmę zmienia "
+               "`sudo baza-klientow-konta firma LOGIN \"NAZWA\"`. Rola administratora (`--admin`) daje dostęp do "
+               "kont wszystkich firm, więc nie nadawaj jej klientom.")
     wolne, prog = rdzen.wolne_miejsce_mb(), rdzen.MIN_WOLNE_MB
     (st.error if wolne < prog else st.info)(
         f"**Miejsce na dysku serwera:** wolne {wolne / 1024:.1f} GB, próg blokady pobierania {prog / 1024:.1f} GB. "
@@ -656,6 +669,7 @@ def strona_konta():
                     "⏳ czasowo zablokowane (nieudane logowania)" if (k["blokada_do"] or 0) > time.time() else
                     "✅ aktywne")
             k1.markdown(f"**{k['login']}** · {rdzen.ROLE[k['rola']]} · {stan}  \n"
+                        f"Firma: {k['firma']}  \n"
                         f"E-mail: {k['email'] or '⚠️ brak (reset hasła mailem nie zadziała)'}  \n"
                         f"Ostatnie logowanie: {k['ostatnie_logowanie'] or '-'}"
                         + (" · czeka na zmianę hasła startowego" if k["musi_zmienic"] else ""))

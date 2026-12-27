@@ -21,7 +21,7 @@ Firmy na zrzucie są zmyślone. W repozytorium nie ma danych firm, kont ani kluc
 - **Ocena dopasowania od A do X.** Wiele firm wpisuje kody PKD na zapas, więc liczy się główny kod, nazwa firmy i udział kodów z branży.
 - **Filtry i eksport.** Kontakt, województwo, szukanie i jeden wiersz na NIP. Plik zawiera dokładnie to, co widać w tabeli.
 - **Import z Excela i CSV.** Kolumny są rozpoznawane po nagłówkach, także angielskich i bez polskich znaków.
-- **Konta.** Każdy użytkownik ma własny token CEIDG. Administrator może nadać hasło startowe albo zablokować konto.
+- **Konta i firmy.** Każdy użytkownik ma własny token CEIDG, a pobrane listy widzą tylko konta z tej samej firmy. Administrator może nadać hasło startowe albo zablokować konto.
 - **Kolejne źródła bez zmian w programie.** Nowy plik w `zrodla/` sam dostaje formularz i miejsce na klucz. Wzór: [`zrodla/_szablon.py`](zrodla/_szablon.py).
 
 ## Najciekawsza część: limity CEIDG
@@ -42,6 +42,8 @@ Daje to około 4 tysięcy firm na godzinę.
 - Hasła są zapisane jako scrypt z osobną solą. Po pięciu błędach konto blokuje się na 15 minut.
 - Komunikat logowania nie zdradza, czy konto istnieje.
 - Link do zmiany hasła działa raz i przez godzinę. W bazie jest tylko jego skrót SHA-256.
+- Listy, rekordy i importowane pliki każdej firmy są osobno. Program sprawdza to przy każdym odczycie, eksporcie, wznowieniu i usunięciu.
+- Administrator zarządza kontami wszystkich firm, więc ta rola jest tylko dla właściciela serwera.
 - Klucze API leżą w sejfie systemowym, a na serwerze w pliku z prawami `600`, osobno dla każdego konta.
 - Program słucha tylko na `127.0.0.1`. Przykład dla nginx dodaje drugie hasło i nagłówki bezpieczeństwa.
 - Gdy na dysku zostaje mało miejsca, pobierania same się wstrzymują.
@@ -58,7 +60,9 @@ python -m venv .venv
 
 Otrzymany plik `licencja.txt` zapisz w katalogu `dane/` i uruchom program ponownie. Podpis licencji sprawdza [`licencja.py`](licencja.py), bez łączenia się z internetem.
 
-Token wklejasz w zakładce **Klucze API**. Pliki dla serwera (systemd, nginx, ustawienia) są w katalogu [`wdrozenie/`](wdrozenie/). Konta zakłada się poleceniem `konta.py dodaj LOGIN`.
+Token wklejasz w zakładce **Klucze API**. Pliki dla serwera (systemd, nginx, ustawienia) są w katalogu [`wdrozenie/`](wdrozenie/). Konta zakłada się poleceniem `konta.py dodaj LOGIN --firma "NAZWA"`. Konta z tą samą firmą widzą te same listy.
+
+Po aktualizacji ze starszej wersji każde konto dostaje osobną firmę o nazwie swojego loginu. Konta jednej firmy łączy polecenie `konta.py firma LOGIN "NAZWA" --z-listami`. Przed aktualizacją zrób kopię katalogu `dane/`.
 
 Testy używają udawanego API, więc nie potrzebują tokenu ani sieci:
 
